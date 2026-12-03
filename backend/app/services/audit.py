@@ -49,7 +49,11 @@ def record_audit_changes(
 
         # Creation records the complete initial state, including None.
         # Other actions only record actual changes.
-        if action != "created" and old_value == new_value:
+        if (
+            action != "created"
+            and type(old_value) is type(new_value)
+            and old_value == new_value
+        ):
             continue
 
         db.add(
