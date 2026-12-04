@@ -11,6 +11,7 @@ from fastapi import (
 )
 from sqlalchemy import Numeric, and_, case, cast, func
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.dependencies import get_current_user
 from app.core.permissions import (
@@ -37,6 +38,8 @@ from app.schemas.dataset import (
     DatasetRecordListResponse,
     DatasetRecordResponse,
     DatasetRecordUpdateRequest,
+    DatasetBulkRecordUpdateRequest,
+    DatasetBulkRecordUpdateResponse,
 )
 from app.services.audit import record_audit_changes
 from app.services.audit_history import get_audit_history
@@ -679,6 +682,174 @@ def get_sheet_records(
             "total_pages": total_pages,
         },
     }
+
+
+
+@router.post(
+    "/{sheet_id}/records/bulk-update",
+    response_model=DatasetBulkRecordUpdateResponse,
+)
+def bulk_update_sheet_records(
+    sheet_id: int,
+    payload: DatasetBulkRecordUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Apply the same cell changes to multiple records in one transaction.
+
+    Employees may edit only datasets they originally uploaded.
+    Administrators may edit datasets across departments.
+
+    All requested records and columns are validated before any
+    modifications are made. Record changes, metadata updates, and
+    audit entries are committed together.
+    """
+
+    sheet, dataset = get_accessible_sheet(
+        db=db,
+        sheet_id=sheet_id,
+        current_user=current_user,
+    )
+
+    require_dataset_editor(dataset, current_user)
+
+    try:
+        # Lock all requested records in a consistent order. This prevents
+        # concurrent bulk edits from modifying the same records simultaneously.
+        records = (
+            db.query(DatasetRecord)
+            .filter(
+                DatasetRecord.sheet_id == sheet.id,
+                DatasetRecord.id.in_(payload.record_ids),
+            )
+            .order_by(DatasetRecord.id.asc())
+            .with_for_update()
+            .all()
+        )
+
+        # Do not reveal whether an individual missing record belongs to
+        # another worksheet. Reject the entire request without editing anything.
+        if len(records) != len(payload.record_ids):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="One or more records were not found in this worksheet.",
+            )
+
+        # Lock worksheet column metadata in a consistent order.
+        columns = (
+            db.query(DatasetColumn)
+            .filter(DatasetColumn.sheet_id == sheet.id)
+            .order_by(DatasetColumn.id.asc())
+            .with_for_update()
+            .all()
+        )
+
+        available_columns = {
+            column.column_name: column for column in columns
+        }
+
+        requested_column_names = set(payload.changes)
+        invalid_columns = requested_column_names - set(available_columns)
+
+        if invalid_columns:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "message": (
+                        "One or more columns do not exist in this worksheet."
+                    ),
+                    "invalid_columns": sorted(invalid_columns),
+                },
+            )
+
+        updated_record_ids: list[int] = []
+        updated_cell_count = 0
+        affected_column_names: set[str] = set()
+
+        # Store each record's changes separately so that its audit history
+        # retains the correct old and new values.
+        record_audit_entries: list[
+            tuple[int, dict[str, tuple[Any, Any]]]
+        ] = []
+
+        for record in records:
+            updated_data = dict(record.data or {})
+            audit_changes: dict[str, tuple[Any, Any]] = {}
+
+            for column_name, new_value in payload.changes.items():
+                old_value = updated_data.get(column_name)
+
+                # Compare both type and value. For example, 1 -> True is
+                # a genuine change even though Python considers them equal.
+                if type(old_value) is type(new_value) and old_value == new_value:
+                    continue
+
+                audit_changes[column_name] = (old_value, new_value)
+                updated_data[column_name] = new_value
+
+            if not audit_changes:
+                continue
+
+            record.data = updated_data
+
+            # Explicitly mark JSONB as modified so type-only changes are
+            # persisted reliably by SQLAlchemy.
+            flag_modified(record, "data")
+
+            updated_record_ids.append(record.id)
+            updated_cell_count += len(audit_changes)
+
+            affected_column_names.update(audit_changes.keys())
+
+            record_audit_entries.append(
+                (record.id, audit_changes)
+            )
+
+        if updated_record_ids:
+            # Persist JSONB edits before recalculating worksheet metadata.
+            db.flush()
+
+            # Refresh each affected column only once, regardless of how
+            # many records were changed.
+            for column_name in sorted(affected_column_names):
+                refresh_column_metadata(
+                    db,
+                    sheet_id=sheet.id,
+                    column=available_columns[column_name],
+                )
+
+            # Create audit entries for every changed cell in every record.
+            for record_id, audit_changes in record_audit_entries:
+                record_audit_changes(
+                    db,
+                    user_id=current_user.id,
+                    entity_type="dataset_record",
+                    entity_id=record_id,
+                    action="updated",
+                    record_id=record_id,
+                    changes=audit_changes,
+                )
+
+        # One commit for all record changes, metadata updates, and audit logs.
+        db.commit()
+
+        return DatasetBulkRecordUpdateResponse(
+            sheet_id=sheet.id,
+            requested_count=len(payload.record_ids),
+            updated_record_count=len(updated_record_ids),
+            unchanged_record_count=(
+                len(payload.record_ids) - len(updated_record_ids)
+            ),
+            updated_cell_count=updated_cell_count,
+            updated_record_ids=updated_record_ids,
+        )
+
+    except Exception:
+        # If validation, persistence, metadata refresh, auditing, or commit
+        # fails, roll back the entire transaction.
+        db.rollback()
+        raise
+
 
 
 @router.patch(

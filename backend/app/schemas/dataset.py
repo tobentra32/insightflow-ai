@@ -36,8 +36,87 @@ class DatasetResponse(ORMBaseSchema):
     updated_at: datetime
 
 
+
 class DatasetDetailResponse(DatasetResponse):
     pass
+
+
+def _validate_record_changes(
+    changes: dict[str, Any],
+) -> dict[str, Any]:
+    """Validate worksheet cell values before they enter JSONB records."""
+
+    def is_json_compatible(value: Any) -> bool:
+        if value is None or isinstance(value, (str, bool, int)):
+            return True
+
+        if isinstance(value, float):
+            return math.isfinite(value)
+
+        if isinstance(value, list):
+            return all(is_json_compatible(item) for item in value)
+
+        if isinstance(value, dict):
+            return all(
+                isinstance(key, str) and is_json_compatible(item)
+                for key, item in value.items()
+            )
+
+        return False
+
+    for column_name, value in changes.items():
+        if not column_name.strip() or len(column_name) > 255:
+            raise ValueError("Invalid worksheet column name.")
+
+        if not is_json_compatible(value):
+            raise ValueError(
+                "Cell values must contain valid finite JSON data."
+            )
+
+    return changes
+
+
+class DatasetRecordUpdateRequest(BaseModel):
+    """A partial update containing one or more worksheet cell values."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    changes: dict[str, Any] = Field(min_length=1, max_length=100)
+
+    @field_validator("changes")
+    @classmethod
+    def validate_changes(cls, changes: dict[str, Any]) -> dict[str, Any]:
+        return _validate_record_changes(changes)
+
+
+class DatasetBulkRecordUpdateRequest(BaseModel):
+    """Apply the same cell changes to multiple worksheet records."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    record_ids: list[int] = Field(min_length=1, max_length=500)
+    changes: dict[str, Any] = Field(min_length=1, max_length=100)
+
+    @field_validator("record_ids")
+    @classmethod
+    def validate_record_ids(cls, record_ids: list[int]) -> list[int]:
+        if any(
+            isinstance(record_id, bool) or record_id <= 0
+            for record_id in record_ids
+        ):
+            raise ValueError("Record IDs must be positive integers.")
+
+        if len(record_ids) != len(set(record_ids)):
+            raise ValueError("Duplicate record IDs are not allowed.")
+
+        return record_ids
+
+    @field_validator("changes")
+    @classmethod
+    def validate_changes(cls, changes: dict[str, Any]) -> dict[str, Any]:
+        return _validate_record_changes(changes)
+
+
 
 
 class DatasetUpdateRequest(BaseModel):
@@ -71,43 +150,6 @@ class DatasetColumnResponse(ORMBaseSchema):
     null_count: int
 
 
-class DatasetRecordUpdateRequest(BaseModel):
-    """A partial update containing one or more worksheet cell values."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    changes: dict[str, Any] = Field(min_length=1, max_length=100)
-
-    @field_validator("changes")
-    @classmethod
-    def validate_changes(cls, changes: dict[str, Any]) -> dict[str, Any]:
-        def is_json_compatible(value: Any) -> bool:
-            if value is None or isinstance(value, (str, bool, int)):
-                return True
-
-            if isinstance(value, float):
-                return math.isfinite(value)
-
-            if isinstance(value, list):
-                return all(is_json_compatible(item) for item in value)
-
-            if isinstance(value, dict):
-                return all(
-                    isinstance(key, str) and is_json_compatible(item)
-                    for key, item in value.items()
-                )
-
-            return False
-
-        for column_name, value in changes.items():
-            if not column_name.strip() or len(column_name) > 255:
-                raise ValueError("Invalid worksheet column name.")
-
-            if not is_json_compatible(value):
-                raise ValueError("Cell values must contain valid finite JSON data.")
-
-        return changes
-
 
 class DatasetRecordResponse(ORMBaseSchema):
     id: int
@@ -118,6 +160,16 @@ class DatasetRecordResponse(ORMBaseSchema):
 
     created_at: datetime
     updated_at: datetime
+
+
+class DatasetBulkRecordUpdateResponse(BaseModel):
+    sheet_id: int
+    requested_count: int
+    updated_record_count: int
+    unchanged_record_count: int
+    updated_cell_count: int
+    updated_record_ids: list[int]
+
 
 
 class PaginationMetadata(BaseModel):
