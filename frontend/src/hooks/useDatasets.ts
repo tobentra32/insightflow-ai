@@ -11,7 +11,9 @@ import {
   getSheetRecordAuditLogs,
   previewSheetCleaning,
 } from "../api/sheets";
+
 import {
+  bulkUpdateSheetRecords,
   deleteDataset,
   getDataset,
   getDatasetAuditLogs,
@@ -28,6 +30,7 @@ import {
 import type { SheetRecordFilters } from "../api/datasets";
 
 import type {
+  DatasetBulkRecordUpdateRequest,
   DatasetRecordUpdateRequest,
   DatasetUpdateRequest,
 } from "../types/dataset";
@@ -435,6 +438,79 @@ export function useUpdateSheetRecord() {
           ],
         }),
       ]);
+    },
+  });
+}
+
+// Apply the same changes to multiple worksheet records.
+export function useBulkUpdateSheetRecords() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      sheetId,
+      data,
+    }: {
+      sheetId: number;
+      data: DatasetBulkRecordUpdateRequest;
+    }) => bulkUpdateSheetRecords(sheetId, data),
+
+    onSuccess: async (_response, variables) => {
+      const sheetId = variables.sheetId;
+
+      // Refresh every cached records page, sorting variation,
+      // and filter variation for this worksheet.
+      const invalidations = [
+        queryClient.invalidateQueries({
+          queryKey: [
+            ...DATASET_QUERY_KEYS.all,
+            "records",
+            sheetId,
+          ],
+        }),
+
+        // Refresh record audit histories for this worksheet.
+        queryClient.invalidateQueries({
+          queryKey: [
+            ...DATASET_QUERY_KEYS.all,
+            "record-audit-logs",
+            sheetId,
+          ],
+        }),
+
+        // Bulk editing may change column uniqueness and null counts.
+        queryClient.invalidateQueries({
+          queryKey: DATASET_QUERY_KEYS.columns(sheetId),
+        }),
+
+        // Refresh the worksheet profiling statistics.
+        queryClient.invalidateQueries({
+          queryKey: DATASET_QUERY_KEYS.profile(sheetId),
+        }),
+
+        // Refresh the data quality report.
+        queryClient.invalidateQueries({
+          queryKey: DATASET_QUERY_KEYS.quality(sheetId),
+        }),
+
+        // Refresh worksheet and dataset information.
+        queryClient.invalidateQueries({
+          queryKey: [
+            ...DATASET_QUERY_KEYS.all,
+            "sheets",
+          ],
+        }),
+
+        queryClient.invalidateQueries({
+          queryKey: DATASET_QUERY_KEYS.details(),
+        }),
+
+        queryClient.invalidateQueries({
+          queryKey: DATASET_QUERY_KEYS.lists(),
+        }),
+      ];
+
+      await Promise.all(invalidations);
     },
   });
 }

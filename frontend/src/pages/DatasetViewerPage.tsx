@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
@@ -6,6 +5,7 @@ import DashboardLayout from "../components/DashboardLayout";
 import SheetQualityPanel from "../components/SheetQualityPanel";
 import SheetCleaningPanel from "../components/SheetCleaningPanel";
 import SheetRecordAuditHistory from "../components/SheetRecordAuditHistory";
+import SheetBulkEditPanel from "../components/SheetBulkEditPanel";
 
 import {
   useDataset,
@@ -176,6 +176,9 @@ export default function DatasetViewerPage() {
   const [editingRecordId, setEditingRecordId] =
     useState<number | null>(null);
 
+  const [selectedRecordIds, setSelectedRecordIds] =
+    useState<number[]>([]);
+
   const [auditRecord, setAuditRecord] = useState<{
     id: number;
     rowIndex: number;
@@ -256,6 +259,25 @@ export default function DatasetViewerPage() {
   const records = recordsQuery.data?.data ?? [];
   const pagination = recordsQuery.data?.pagination;
 
+  function clearBulkSelection() {
+    setSelectedRecordIds([]);
+  }
+
+  function handleToggleRecordSelection(
+    recordId: number,
+    checked: boolean,
+  ) {
+    setSelectedRecordIds((current) => {
+      if (checked) {
+        return current.includes(recordId)
+          ? current
+          : [...current, recordId];
+      }
+
+      return current.filter((id) => id !== recordId);
+    });
+  }
+
   function cancelEditing() {
     setEditingRecordId(null);
     setEditValues({});
@@ -264,6 +286,7 @@ export default function DatasetViewerPage() {
 
   function handleSheetChange(nextSheetId: number) {
     cancelEditing();
+    clearBulkSelection();
     setEditSuccess(null);
     setSelectedSheetId(nextSheetId);
     setPage(1);
@@ -276,6 +299,7 @@ export default function DatasetViewerPage() {
 
   function handleSort(columnName: string) {
     cancelEditing();
+    clearBulkSelection();
     setEditSuccess(null);
 
     if (sortBy === columnName) {
@@ -292,6 +316,7 @@ export default function DatasetViewerPage() {
 
   function handleSortSelection(value: string) {
     if (value === "") {
+      clearBulkSelection();
       setSortBy(null);
       setSortOrder("asc");
       setPage(1);
@@ -421,6 +446,7 @@ export default function DatasetViewerPage() {
       const filters = buildFilters();
 
       cancelEditing();
+      clearBulkSelection();
       setEditSuccess(null);
       setAppliedFilters(filters);
       setPage(1);
@@ -436,6 +462,7 @@ export default function DatasetViewerPage() {
 
   function handleClearFilters() {
     cancelEditing();
+    clearBulkSelection();
     setEditSuccess(null);
     setDraftFilters([]);
     setAppliedFilters({});
@@ -444,6 +471,8 @@ export default function DatasetViewerPage() {
   }
 
   function handleStartEditing(recordId: number) {
+    clearBulkSelection();
+
     const record = records.find((item) => item.id === recordId);
 
     if (!record) return;
@@ -1198,6 +1227,7 @@ export default function DatasetViewerPage() {
                   id="mobile-sort-order"
                   value={sortOrder}
                   onChange={(event) => {
+                    clearBulkSelection();
                     setSortOrder(
                       event.target.value as "asc" | "desc",
                     );
@@ -1211,6 +1241,27 @@ export default function DatasetViewerPage() {
                 </select>
               </div>
             </div>
+
+            {/* Bulk record editing. Selection is limited to the loaded page. */}
+            {!columnsQuery.isPending &&
+              !recordsQuery.isPending &&
+              !columnsQuery.isError &&
+              !recordsQuery.isError &&
+              columns.length > 0 &&
+              records.length > 0 &&
+              editingRecordId === null && (
+                <SheetBulkEditPanel
+                  sheetId={sheetId}
+                  records={records}
+                  columns={columns}
+                  selectedRecordIds={selectedRecordIds}
+                  onSelectionChange={setSelectedRecordIds}
+                  onSuccess={(message) => {
+                    setEditSuccess(message);
+                    setEditError(null);
+                  }}
+                />
+              )}
 
             {columnsQuery.isPending || recordsQuery.isPending ? (
               <div className="py-12 text-center text-sm text-slate-500">
@@ -1251,7 +1302,10 @@ export default function DatasetViewerPage() {
                     <table className="w-full min-w-[900px] table-auto border-collapse text-left text-sm">
                       <thead>
                         <tr className="bg-slate-50">
-                          <th className="sticky left-0 z-10 min-w-20 border-b border-r border-slate-200 bg-slate-50 px-4 py-3 font-semibold text-slate-600">
+                          <th className="sticky left-0 z-20 w-12 border-b border-r border-slate-200 bg-slate-50 px-3 py-3">
+                            <span className="sr-only">Select record</span>
+                          </th>
+                          <th className="sticky left-12 z-10 min-w-20 border-b border-r border-slate-200 bg-slate-50 px-4 py-3 font-semibold text-slate-600">
                             Row
                           </th>
 
@@ -1314,7 +1368,25 @@ export default function DatasetViewerPage() {
                               key={record.id}
                               className="border-b border-slate-100 last:border-b-0 hover:bg-slate-50"
                             >
-                              <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-4 py-3 align-top font-medium text-slate-500">
+                              <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-3 py-3 align-top">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedRecordIds.includes(record.id)}
+                                  onChange={(event) =>
+                                    handleToggleRecordSelection(
+                                      record.id,
+                                      event.target.checked,
+                                    )
+                                  }
+                                  disabled={
+                                    editingRecordId !== null ||
+                                    updateRecordMutation.isPending
+                                  }
+                                  aria-label={`Select spreadsheet row ${record.row_index} for bulk editing`}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+                                />
+                              </td>
+                              <td className="sticky left-12 z-10 border-r border-slate-200 bg-white px-4 py-3 align-top font-medium text-slate-500">
                                 {record.row_index}
                               </td>
 
@@ -1446,13 +1518,31 @@ export default function DatasetViewerPage() {
                         className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white"
                       >
                         <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3">
-                          <div>
-                            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-                              Spreadsheet row
-                            </p>
-                            <p className="mt-0.5 text-base font-semibold text-slate-900">
-                              #{record.row_index}
-                            </p>
+                          <div className="flex min-w-0 items-center gap-3">
+                            <input
+                              type="checkbox"
+                              checked={selectedRecordIds.includes(record.id)}
+                              onChange={(event) =>
+                                handleToggleRecordSelection(
+                                  record.id,
+                                  event.target.checked,
+                                )
+                              }
+                              disabled={
+                                isEditing ||
+                                updateRecordMutation.isPending
+                              }
+                              aria-label={`Select spreadsheet row ${record.row_index} for bulk editing`}
+                              className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+                            />
+                            <div>
+                              <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                                Spreadsheet row
+                              </p>
+                              <p className="mt-0.5 text-base font-semibold text-slate-900">
+                                #{record.row_index}
+                              </p>
+                            </div>
                           </div>
 
                           {!isEditing && (
@@ -1580,6 +1670,7 @@ export default function DatasetViewerPage() {
                       type="button"
                       onClick={() => {
                         cancelEditing();
+                        clearBulkSelection();
                         setEditSuccess(null);
                         setPage((current) =>
                           Math.max(1, current - 1),
@@ -1600,6 +1691,7 @@ export default function DatasetViewerPage() {
                       type="button"
                       onClick={() => {
                         cancelEditing();
+                        clearBulkSelection();
                         setEditSuccess(null);
                         setPage((current) => current + 1);
                       }}

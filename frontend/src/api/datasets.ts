@@ -4,6 +4,8 @@ import { apiClient } from "./client";
 import type {
   ApiMessageResponse,
   DatasetAuditLogListResponse,
+  DatasetBulkRecordUpdateRequest,
+  DatasetBulkRecordUpdateResponse,
   DatasetColumn,
   DatasetDetail,
   DatasetListResponse,
@@ -168,6 +170,20 @@ export async function updateSheetRecord(
     `/api/sheets/${sheetId}/records/${recordId}`,
     data,
   );
+
+  return response.data;
+}
+
+// Apply the same cell changes to multiple worksheet records.
+export async function bulkUpdateSheetRecords(
+  sheetId: number,
+  data: DatasetBulkRecordUpdateRequest,
+): Promise<DatasetBulkRecordUpdateResponse> {
+  const response =
+    await apiClient.post<DatasetBulkRecordUpdateResponse>(
+      `/api/sheets/${sheetId}/records/bulk-update`,
+      data,
+    );
 
   return response.data;
 }

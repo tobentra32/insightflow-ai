@@ -56,6 +56,22 @@ export interface DatasetRecordUpdateRequest {
   changes: Record<string, unknown>;
 }
 
+// Request sent when applying the same changes to multiple records.
+export interface DatasetBulkRecordUpdateRequest {
+  record_ids: number[];
+  changes: Record<string, unknown>;
+}
+
+// Summary returned after a successful bulk-update operation.
+export interface DatasetBulkRecordUpdateResponse {
+  sheet_id: number;
+  requested_count: number;
+  updated_record_count: number;
+  unchanged_record_count: number;
+  updated_cell_count: number;
+  updated_record_ids: number[];
+}
+
 export interface DatasetRecord {
   id: number;
   sheet_id: number;
